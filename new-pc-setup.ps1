@@ -17,6 +17,15 @@ $RemoveApps = @(
 )
 $RemoveAppx = @("*DellOptimizer*", "*SupportAssist*", "*LenovoNow*", "*McAfee*")   # Store-style (UWP) versions
 
+# Startup apps to turn off. Each entry is matched against the startup entry's name and its command.
+# (Same effect as switching it off in Task Manager > Startup apps.) Add more as needed.
+$StartupToDisable = [ordered]@{
+    "Microsoft Edge"                     = @("MicrosoftEdgeAutoLaunch*", "*msedge.exe*")
+    "Mixed Reality Link"                 = @("*MixedReality*", "*Mixed Reality*")
+    "Realtek HD Audio Universal Service" = @("*RtkAudUService*", "*Realtek*Universal*")
+    "Waves MaxAudio Service Application" = @("*WavesSvc*", "*Waves*MaxAudio*")
+}
+
 # ---------- aeTechnology banner + confirmation ----------
 function Show-Banner {
     $art = @'
@@ -49,10 +58,10 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 if (-not $isAdmin) {
     if ($PSCommandPath) {
         # Running from a file (for example a USB drive): relaunch that same file
-        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"`$env:AETECH_CONFIRMED='1'; & '$PSCommandPath'`""
+        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -Command `"`$env:AETECH_CONFIRMED='1'; & '$PSCommandPath'`""
     } else {
         # Running from the one-line irm command: download the script again in the admin window
-        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"`$env:AETECH_CONFIRMED='1'; irm '$Repo/new-pc-setup.ps1' | iex`""
+        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -Command `"`$env:AETECH_CONFIRMED='1'; irm '$Repo/new-pc-setup.ps1' | iex`""
     }
     return
 }
@@ -174,6 +183,53 @@ if ($BookmarkBar) {
 Step "Sleep: never while plugged in"
 powercfg /change standby-timeout-ac 0
 
+# ---------- 4c. Turn off startup apps ----------
+Step "Turn off startup apps"
+try {
+    $disabledBytes = [byte[]](3,0,0,0,0,0,0,0,0,0,0,0)   # "disabled" marker used by Task Manager
+    $cv = "Software\Microsoft\Windows\CurrentVersion"
+    $runKeys = @(
+        @{ Path = "HKCU:\$cv\Run";                                  Approved = @("HKCU:\$cv\Explorer\StartupApproved\Run") },
+        @{ Path = "HKLM:\$cv\Run";                                  Approved = @("HKCU:\$cv\Explorer\StartupApproved\Run", "HKLM:\$cv\Explorer\StartupApproved\Run") },
+        @{ Path = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"; Approved = @("HKCU:\$cv\Explorer\StartupApproved\Run32", "HKLM:\$cv\Explorer\StartupApproved\Run32") }
+    )
+    $found = @{}
+    foreach ($rk in $runKeys) {
+        if (-not (Test-Path $rk.Path)) { continue }
+        $item = Get-ItemProperty $rk.Path
+        foreach ($prop in ($item.PSObject.Properties | Where-Object { $_.Name -notlike "PS*" })) {
+            foreach ($app in $StartupToDisable.Keys) {
+                $hit = $StartupToDisable[$app] | Where-Object { $prop.Name -like $_ -or "$($prop.Value)" -like $_ }
+                if ($hit) {
+                    foreach ($ap in $rk.Approved) {
+                        Set-Reg $ap $prop.Name $disabledBytes "Binary"
+                    }
+                    $found[$app] = $true
+                    Write-Host "Turned off startup: $app  ($($prop.Name))"
+                }
+            }
+        }
+    }
+    # Store (UWP) apps that start with Windows, such as Mixed Reality Link
+    $sad = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData"
+    if (Test-Path $sad) {
+        foreach ($pkg in Get-ChildItem $sad -ErrorAction SilentlyContinue) {
+            foreach ($app in $StartupToDisable.Keys) {
+                if ($StartupToDisable[$app] | Where-Object { $pkg.PSChildName -like $_ }) {
+                    foreach ($task in Get-ChildItem $pkg.PSPath -ErrorAction SilentlyContinue) {
+                        Set-ItemProperty -Path $task.PSPath -Name "State" -Value 1 -ErrorAction SilentlyContinue   # 1 = disabled by user
+                        $found[$app] = $true
+                        Write-Host "Turned off startup: $app  ($($pkg.PSChildName))"
+                    }
+                }
+            }
+        }
+    }
+    foreach ($app in $StartupToDisable.Keys) {
+        if (-not $found[$app]) { Write-Host "Not found in startup (already off or named differently): $app" -ForegroundColor DarkYellow }
+    }
+} catch { Write-Warning "Startup apps failed: $($_.Exception.Message)" }
+
 # ---------- 5. Review ----------
 Step "Review"
 Write-Host "Time zone is now: $((Get-TimeZone).Id)  - confirm it looks right" -ForegroundColor Yellow
@@ -192,7 +248,7 @@ Write-Host "`nPC name: $env:COMPUTERNAME" -ForegroundColor Yellow
 
 # ---------- 6. Updates (last, with confirmation) ----------
 Write-Host ""
-$runUpdates = Read-Host "Run all updates now (Windows, Store/apps, Dell Command Update, Lenovo Vantage)? (Y/N)"
+$runUpdates = Read-Host "Run updates now (Windows, Store/apps, Dell Command Update; Lenovo Vantage is only opened for a manual check)? (Y/N)"
 if ($runUpdates -match '^[Yy]') {
 Step "Windows Update (including other Microsoft products and optional/driver updates)"
 try {
