@@ -1,6 +1,6 @@
 # aeTech New PC Setup
 
-Setup script for new Windows PCs. It applies a set of Windows tweaks, removes bloatware, sets a few defaults, and can run updates at the end. It asks for confirmation before it starts, and again before it runs updates.
+Setup script for new Windows PCs. It applies a set of Windows tweaks, removes bloatware, and sets a few defaults. It asks for confirmation before it starts. It does not install updates.
 
 ## Files
 
@@ -10,7 +10,7 @@ Setup script for new Windows PCs. It applies a set of Windows tweaks, removes bl
 | `preconfigscript.json` | The list of Windows tweaks the script applies |
 | `Run-Setup.bat` | Double-click launcher for running the script from a USB drive or a folder |
 
-## Option 1: Run from PowerShell
+## Option 1: Run from PowerShell (needs internet)
 
 Open PowerShell on the new PC and run:
 
@@ -28,7 +28,7 @@ You don't need to open PowerShell as admin. The script asks for admin rights its
 
 If Windows shows a "Windows protected your PC" warning, click **More info**, then **Run anyway**.
 
-The setup script uses the `preconfigscript.json` on the drive if it's there, and falls back to the copy on GitHub if it isn't. It still needs internet for the tweaks and updates.
+The setup script uses the `preconfigscript.json` on the drive if it's there, and falls back to the copy on GitHub if it isn't. It still needs internet for the tweaks.
 
 ## Keeping the USB drive current
 

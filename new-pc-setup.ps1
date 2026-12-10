@@ -4,7 +4,6 @@
 
 # ---------- Settings ----------
 $Repo       = "https://raw.githubusercontent.com/jace-aeTech/newpc-setup/main"
-$UpdateApps = $true    # run winget upgrade --all + ask the Store to update its apps
 $EdgeGoogleDefault = $true   # Edge: Google as the default search engine (users can still change it)
 $DisableIPv6       = $true   # turn IPv6 off on all network adapters
 $BookmarkBar       = $true   # Chrome + Edge: show the bookmarks/favorites bar
@@ -49,7 +48,7 @@ function Show-Banner {
 }
 Show-Banner
 if ($env:AETECH_CONFIRMED -ne '1') {
-    Write-Host "This will run Windows tweaks, remove bloatware, and install updates on this PC." -ForegroundColor Yellow
+    Write-Host "This will run Windows tweaks, remove bloatware, and change settings on this PC." -ForegroundColor Yellow
     $answer = Read-Host "Run aeTech New PC Setup? (Y/N)"
     if ($answer -notmatch '^[Yy]') { Write-Host "Cancelled."; return }
 }
@@ -142,16 +141,33 @@ try {
     Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue   # Explorer restarts itself
 } catch { Write-Warning "Start menu settings failed: $($_.Exception.Message)" }
 
-# ---------- 3. Time zone: let Windows set it automatically ----------
-Step "Automatic time zone"
+# ---------- 3. Time and time zone: automatic ----------
+Step "Automatic time and time zone"
 try {
-    # Needs Location services ON (your OOBE step leaves it on)
-    Set-Reg "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location" "Value" "Allow" "String"
-    Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Services\tzautoupdate" "Start" 3     # 3 = manual/on-demand = automatic time zone ON
+    $consent = "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location"
+    # Location access ON (needed for the automatic time zone), system-wide and for this user
+    Set-Reg "HKLM:\$consent" "Value" "Allow" "String"
+    Set-Reg "HKCU:\$consent" "Value" "Allow" "String"
+    Set-Service lfsvc -StartupType Manual -ErrorAction SilentlyContinue
+    Start-Service lfsvc -ErrorAction SilentlyContinue
+
+    # "Set time zone automatically" ON
+    Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Services\tzautoupdate" "Start" 3     # 3 = on demand = automatic time zone ON
+
+    # "Set time automatically" - switched off and back on, the same as toggling it in Settings
+    Set-Service w32time -StartupType Automatic -ErrorAction SilentlyContinue
+    $w32 = "HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters"
+    Set-Reg $w32 "Type" "NoSync" "String"
+    Restart-Service w32time -ErrorAction SilentlyContinue
+    Set-Reg $w32 "Type" "NTP" "String"
+    Restart-Service w32time -ErrorAction SilentlyContinue
+
+    # Restart the automatic time zone service, give it a moment, then force a sync
+    Stop-Service tzautoupdate -Force -ErrorAction SilentlyContinue
     Start-Service tzautoupdate -ErrorAction SilentlyContinue
-    Start-Service w32time -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 8
     w32tm /resync /force | Out-Null
-} catch { Write-Warning "Automatic time zone failed: $($_.Exception.Message)" }
+} catch { Write-Warning "Automatic time/time zone failed: $($_.Exception.Message)" }
 
 # ---------- 4. Edge: Google default search (not locked) ----------
 if ($EdgeGoogleDefault) {
@@ -194,6 +210,14 @@ if ($DisableIPv6) {
         Disable-NetAdapterBinding -Name "*" -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
     } catch { Write-Warning "IPv6 failed: $($_.Exception.Message)" }
 }
+
+# ---------- 4b3. "Receive updates for other Microsoft products" ON ----------
+Step "Receive updates for other Microsoft products: on"
+try {
+    $sm = New-Object -ComObject Microsoft.Update.ServiceManager
+    $null = $sm.AddService2("7971f918-a847-4430-9279-4a52d1efe18d", 7, "")   # Microsoft Update
+    Set-Reg "HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings" "AllowMUUpdateService" 1
+} catch { Write-Warning "Microsoft Update setting failed: $($_.Exception.Message)" }
 
 # ---------- 4c. Turn off startup apps ----------
 Step "Turn off startup apps"
@@ -244,62 +268,7 @@ try {
 
 # ---------- 5. Review ----------
 Step "Review"
-Write-Host "Time zone is now: $((Get-TimeZone).Id)  - confirm it looks right" -ForegroundColor Yellow
-try {
-    Get-CimInstance Win32_StartupCommand | Select-Object Name, Command, Location, User |
-        Out-GridView -Title "Startup apps - $env:COMPUTERNAME"
-    $keys = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
-    Get-ItemProperty $keys -ErrorAction SilentlyContinue |
-        Where-Object DisplayName | Select-Object DisplayName, DisplayVersion, Publisher |
-        Sort-Object DisplayName | Out-GridView -Title "Installed apps - $env:COMPUTERNAME"
-} catch { Write-Warning "Could not open review windows: $($_.Exception.Message)" }
-
-# PC name for the label printer
-Write-Host "`nPC name: $env:COMPUTERNAME" -ForegroundColor Yellow
-
-# ---------- 6. Updates (last, with confirmation) ----------
-Write-Host ""
-$runUpdates = Read-Host "Run updates now (Windows, Store/apps, Dell Command Update; Lenovo Vantage is only opened for a manual check)? (Y/N)"
-if ($runUpdates -match '^[Yy]') {
-Step "Windows Update (including other Microsoft products and optional/driver updates)"
-try {
-    Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
-    Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-    Install-Module PSWindowsUpdate -Force
-    Import-Module PSWindowsUpdate
-    # Turns on "Receive updates for other Microsoft products"
-    Add-WUServiceManager -ServiceID 7971f918-a847-4430-9279-4a52d1efe18d -AddServiceFlag 7 -Confirm:$false | Out-Null
-    Install-WindowsUpdate -MicrosoftUpdate -AcceptAll -IgnoreReboot
-} catch { Write-Warning "Windows Update failed: $($_.Exception.Message)" }
-
-if ($UpdateApps) {
-    Step "Store and app updates"
-    try {
-        # Ask the Microsoft Store to scan for app updates
-        Get-CimInstance -Namespace "root\cimv2\mdm\dmmap" -ClassName "MDM_EnterpriseModernAppManagement_AppManagement01" |
-            Invoke-CimMethod -MethodName UpdateScanMethod | Out-Null
-    } catch { Write-Warning "Store update scan failed: $($_.Exception.Message)" }
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
-        winget upgrade --all --silent --accept-package-agreements --accept-source-agreements
-    }
-}
-
-$dcu = "C:\Program Files\Dell\CommandUpdate\dcu-cli.exe"
-if (Test-Path $dcu) {
-    Step "Dell Command Update"
-    & $dcu /applyUpdates -silent -reboot=disable
-}
-
-# Lenovo Vantage has no command-line mode, so just open it for a manual update check
-$vantage = Get-StartApps | Where-Object Name -like "*Vantage*" | Select-Object -First 1
-if ($vantage) {
-    Step "Lenovo Vantage (opening - click Check for updates)"
-    Start-Process "shell:AppsFolder\$($vantage.AppID)"
-}
-} else {
-    Write-Host "Skipping updates." -ForegroundColor Yellow
-}
+Write-Host "Time zone: $((Get-TimeZone).Id)   Time now: $(Get-Date -Format 'h:mm tt')  - confirm both look right" -ForegroundColor Yellow
 
 Write-Host "`nPC name: $env:COMPUTERNAME" -ForegroundColor Yellow
 
