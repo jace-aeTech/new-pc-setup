@@ -6,6 +6,7 @@
 $Repo       = "https://raw.githubusercontent.com/jace-aeTech/newpc-setup/main"
 $UpdateApps = $true    # run winget upgrade --all + ask the Store to update its apps
 $EdgeGoogleDefault = $true   # Edge: Google as the default search engine (users can still change it)
+$DisableIPv6       = $true   # turn IPv6 off on all network adapters
 $BookmarkBar       = $true   # Chrome + Edge: show the bookmarks/favorites bar
 $LockBookmarkBar   = $false  # $true = bar is forced on and users can't hide it; $false = it's a default they can change
 
@@ -182,6 +183,17 @@ if ($BookmarkBar) {
 # ---------- 4b. Sleep: never while plugged in (battery unchanged) ----------
 Step "Sleep: never while plugged in"
 powercfg /change standby-timeout-ac 0
+
+# ---------- 4b2. IPv6 off ----------
+if ($DisableIPv6) {
+    Step "Turn off IPv6"
+    try {
+        # Takes effect after a restart, and also covers adapters added later (USB, VPN, etc.)
+        Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" "DisabledComponents" 255
+        # Takes effect right away on the adapters that exist now
+        Disable-NetAdapterBinding -Name "*" -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
+    } catch { Write-Warning "IPv6 failed: $($_.Exception.Message)" }
+}
 
 # ---------- 4c. Turn off startup apps ----------
 Step "Turn off startup apps"
