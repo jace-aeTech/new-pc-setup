@@ -3,11 +3,18 @@
 #   irm https://jace-aetech.github.io/newpc-setup/new-pc-setup.ps1 | iex
 
 # ---------- Settings ----------
-$Repo       = "https://jace-aetech.github.io/newpc-setup"
+$Repo              = "https://jace-aetech.github.io/newpc-setup"
 $EdgeGoogleDefault = $true   # Edge: Google as the default search engine (users can still change it)
 $DisableIPv6       = $true   # turn IPv6 off on all network adapters
 $BookmarkBar       = $true   # Chrome + Edge: show the bookmarks/favorites bar
 $LockBookmarkBar   = $false  # $true = bar is forced on and users can't hide it; $false = it's a default they can change
+
+# Local tweak toggles (migrated from preconfigscript.json)
+$DisableActivityHistory        = $true
+$DisableConsumerFeatures       = $true
+$DisableExplorerAutoDiscovery  = $true
+$EnableTaskbarEndTask          = $true
+$DisableStoreSearch            = $true
 
 # Bloat to remove. Wildcards (*) are allowed. Lenovo Vantage and Dell Command Update are NOT matched on purpose.
 $RemoveApps = @(
@@ -130,16 +137,63 @@ foreach ($pattern in $RemoveAppx) {
 $left = @(Get-BloatMatches)
 if ($left.Count) { Write-Warning "Still installed (remove manually): $($left.DisplayName -join ', ')" }
 
-# ---------- 2. Start menu recommendations OFF, Bing search OFF ----------
-Step "Start menu recommendations and Bing search off"
+# ---------- 2. Local tweaks migrated from preconfigscript.json + Start/Bing defaults ----------
+Step "Local system, Explorer, and Start tweaks"
+$restartExplorer = $false
+
+if ($DisableActivityHistory) {
+    try {
+        $sysPolicy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"
+        Set-Reg $sysPolicy "EnableActivityFeed"     0
+        Set-Reg $sysPolicy "PublishUserActivities"  0
+        Set-Reg $sysPolicy "UploadUserActivities"   0
+        Write-Host "Disabled Activity History"
+    } catch { Write-Warning "Activity History tweak failed: $($_.Exception.Message)" }
+}
+
+if ($DisableConsumerFeatures) {
+    try {
+        Set-Reg "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent" "DisableWindowsConsumerFeatures" 1
+        Write-Host "Disabled Consumer Features"
+    } catch { Write-Warning "Consumer Features tweak failed: $($_.Exception.Message)" }
+}
+
+if ($DisableExplorerAutoDiscovery) {
+    try {
+        $shellRoot = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell"
+        foreach ($sub in @("Bags", "BagMRU")) {
+            $bagPath = Join-Path $shellRoot $sub
+            if (Test-Path $bagPath) { Remove-Item -Path $bagPath -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        Set-Reg $shellRoot "NoAutoUpdate" 1
+        $restartExplorer = $true
+        Write-Host "Disabled File Explorer automatic folder discovery"
+    } catch { Write-Warning "Explorer AutoDiscovery tweak failed: $($_.Exception.Message)" }
+}
+
+if ($EnableTaskbarEndTask) {
+    try {
+        Set-Reg "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings" "TaskbarEndTask" 1
+        $restartExplorer = $true
+        Write-Host "Enabled End Task on taskbar right-click"
+    } catch { Write-Warning "Taskbar End Task tweak failed: $($_.Exception.Message)" }
+}
+
 try {
     Set-Reg "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Start"     "HideRecommendedSection" 1
     Set-Reg "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Education" "IsEducationEnvironment"  1
     Set-Reg "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer"              "HideRecommendedSection" 1
-    # HKCU = the account running this script. Run it from the account that will be used on the PC.
-    Set-Reg "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search"          "BingSearchEnabled"      0
+    if ($DisableStoreSearch) {
+        # HKCU = the account running this script. Run it from the account that will be used on the PC.
+        Set-Reg "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" "BingSearchEnabled" 0
+        Set-Reg "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" "CortanaConsent"    0
+    }
+    $restartExplorer = $true
+} catch { Write-Warning "Start menu / search settings failed: $($_.Exception.Message)" }
+
+if ($restartExplorer) {
     Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue   # Explorer restarts itself
-} catch { Write-Warning "Start menu settings failed: $($_.Exception.Message)" }
+}
 
 # ---------- 3. Time and time zone: automatic ----------
 Step "Automatic time and time zone"
