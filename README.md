@@ -15,7 +15,7 @@ Setup script for new Windows PCs. It applies a set of Windows tweaks, removes bl
 Open PowerShell on the new PC and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/jace-aeTech/newpc-setup/main/new-pc-setup.ps1 | iex
+irm https://jace-aetech.github.io/newpc-setup/new-pc-setup.ps1 | iex
 ```
 
 You don't need to open PowerShell as admin. The script asks for admin rights itself.
