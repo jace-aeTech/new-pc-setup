@@ -1,13 +1,8 @@
 [
-    "WPFTweaksActivity",
-    "WPFTweaksConsumerFeatures",
-    "WPFTweaksDisableExplorerAutoDiscovery",
     "WPFTweaksWPBT",
     "WPFTweaksTelemetry",
     "WPFTweaksDeliveryOptimization",
     "WPFTweaksDeleteTempFiles",
-    "WPFTweaksEndTaskOnTaskbar",
-    "WPFTweaksDisableStoreSearch",
     "WPFTweaksWidget",
     "WPFTweaksWindowsAI",
     "WPFTweaksEdgeDebloat"
