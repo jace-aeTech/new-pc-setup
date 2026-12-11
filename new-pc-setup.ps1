@@ -16,6 +16,9 @@ $DisableExplorerAutoDiscovery  = $true
 $EnableTaskbarEndTask          = $true
 $DisableStoreSearch            = $true
 
+# Logs are written under ProgramData so they remain available after the setup session.
+$LogDirectory = Join-Path $env:ProgramData "aeTech\NewPCSetup\Logs"
+
 # Bloat to remove. Wildcards (*) are allowed. Lenovo Vantage and Dell Command Update are NOT matched on purpose.
 $RemoveApps = @(
     "Dell Optimizer*", "*SupportAssist*",                                  # Dell
@@ -63,20 +66,75 @@ if ($env:AETECH_CONFIRMED -ne '1') {
 # ---------- Elevate if needed ----------
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
-    if ($PSCommandPath) {
-        # Running from a file (for example a USB drive): relaunch that same file
-        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -Command `"`$env:AETECH_CONFIRMED='1'; & '$PSCommandPath'`""
-    } else {
-        # Running from the one-line irm command: download the script again in the admin window
-        Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -Command `"`$env:AETECH_CONFIRMED='1'; irm '$Repo/new-pc-setup.ps1' | iex`""
+    try {
+        if ($PSCommandPath) {
+            # Re-launch the exact script path. EncodedCommand avoids quoting problems in paths.
+            $elevatedCommand = "`$env:AETECH_CONFIRMED = '1'; & '$($PSCommandPath.Replace("'", "''"))'"
+        } else {
+            # The irm | iex entry point has no script path, so fetch it again in the elevated process.
+            $elevatedCommand = "`$env:AETECH_CONFIRMED = '1'; `$scriptText = Invoke-RestMethod -Uri '$Repo/new-pc-setup.ps1' -ErrorAction Stop; Invoke-Expression `$scriptText"
+        }
+        $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($elevatedCommand))
+        Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @("-NoProfile", "-NoExit", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encodedCommand) -ErrorAction Stop | Out-Null
+    } catch {
+        if ($_.Exception.NativeErrorCode -eq 1223) {
+            Write-Warning "Administrator approval was cancelled. No changes were made."
+        } else {
+            Write-Error "Could not restart setup with administrator rights: $($_.Exception.Message)"
+        }
     }
     return
 }
 
+# ---------- Logging and shared helpers ----------
+$TranscriptStarted = $false
+try {
+    New-Item -Path $LogDirectory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    $LogFile = Join-Path $LogDirectory ("aeTech-NewPCSetup-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Start-Transcript -Path $LogFile -Append -ErrorAction Stop | Out-Null
+    $TranscriptStarted = $true
+    Write-Host "Log file: $LogFile" -ForegroundColor DarkGray
+} catch {
+    Write-Warning "Could not start the setup log: $($_.Exception.Message)"
+}
+
 function Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
-function Set-Reg($Path, $Name, $Value, $Type = "DWord") {
-    if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
-    Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type $Type
+
+function Set-Reg {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)]$Value,
+        [ValidateSet("DWord", "String", "Binary", "QWord", "MultiString", "ExpandString")]
+        [string]$Type = "DWord"
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
+    }
+    New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType $Type -Force -ErrorAction Stop | Out-Null
+}
+
+function Invoke-NativeCommand {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string[]]$ArgumentList,
+        [Parameter(Mandatory)][string]$Description
+    )
+
+    try {
+        & $FilePath @ArgumentList
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            Write-Warning "$Description failed with exit code $exitCode."
+            return $false
+        }
+        Write-Host "$Description completed."
+        return $true
+    } catch {
+        Write-Warning "$Description could not run: $($_.Exception.Message)"
+        return $false
+    }
 }
 
 # ---------- 1. Chris Titus tweaks (from preconfigscript.json) ----------
@@ -87,55 +145,101 @@ Step "Windows tweaks"
 $localJson    = if ($PSScriptRoot) { Join-Path $PSScriptRoot "preconfigscript.json" }
 $localWinutil = if ($PSScriptRoot) { Join-Path $PSScriptRoot "winutil.ps1" }
 
-if ($localWinutil -and (Test-Path $localWinutil)) {
-    Write-Host "Using local winutil.ps1" -ForegroundColor Yellow
-    $winutil = (Get-Content $localWinutil -Raw -Encoding UTF8).TrimStart([char]0xFEFF)
-} else {
-    $winutil = irm "https://christitus.com/win"
-}
-# Hide WinUtil's own ASCII banner. If WinUtil ever changes the banner so this no longer matches,
-# nothing is removed and the script simply runs with the banner showing.
-$winutil = [regex]::Replace($winutil, '(?s)Write-Host @"\s*\r?\n\s*C{5,}T{5,}.*?\r?\n"@', '', 1)
+try {
+    if ($localWinutil -and (Test-Path $localWinutil)) {
+        Write-Host "Using local winutil.ps1" -ForegroundColor Yellow
+        $winutil = (Get-Content $localWinutil -Raw -Encoding UTF8 -ErrorAction Stop).TrimStart([char]0xFEFF)
+    } else {
+        Write-Host "Downloading WinUtil..." -ForegroundColor Yellow
+        $winutil = Invoke-RestMethod -Uri "https://christitus.com/win" -ErrorAction Stop
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$winutil)) {
+        throw "WinUtil download or local script was empty."
+    }
 
-if ($localJson -and (Test-Path $localJson)) {
-    Write-Host "Using local preconfigscript.json" -ForegroundColor Yellow
-    $configSource = $localJson
-} else {
-    $configSource = "$Repo/preconfigscript.json"
+    # Hide WinUtil's own ASCII banner. If WinUtil changes the banner, it simply remains visible.
+    $winutil = [regex]::Replace($winutil, '(?s)Write-Host @"\s*\r?\n\s*C{5,}T{5,}.*?\r?\n"@', '', 1)
+
+    if ($localJson -and (Test-Path $localJson)) {
+        Write-Host "Using local preconfigscript.json" -ForegroundColor Yellow
+        $configSource = $localJson
+    } else {
+        $configSource = "$Repo/preconfigscript.json"
+    }
+    & ([ScriptBlock]::Create($winutil)) -Config $configSource
+} catch {
+    Write-Warning "WinUtil could not be loaded or executed: $($_.Exception.Message)"
+    Write-Warning "Continuing with aeTech's local setup steps."
 }
-& ([ScriptBlock]::Create($winutil)) -Config $configSource
 
 # ---------- 1b. Bloat removal ----------
 Step "Bloat removal"
-$uninstallKeys = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-                 "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+$uninstallKeys = @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+)
 function Get-BloatMatches {
     Get-ItemProperty $uninstallKeys -ErrorAction SilentlyContinue | Where-Object {
-        $n = $_.DisplayName
-        $n -and ($RemoveApps | Where-Object { $n -like $_ })
+        $displayName = $_.DisplayName
+        $displayName -and ($RemoveApps | Where-Object { $displayName -like $_ })
     }
 }
-foreach ($app in Get-BloatMatches) {
+
+$desktopRemoved = 0
+$desktopFailed = 0
+foreach ($app in @(Get-BloatMatches)) {
     Write-Host "Removing: $($app.DisplayName)"
     try {
         if ($app.UninstallString -match '(?i)msiexec') {
             $guid = [regex]::Match($app.UninstallString, '\{[0-9A-Fa-f-]+\}').Value
-            Start-Process msiexec -ArgumentList "/x $guid /qn /norestart" -Wait
+            if (-not $guid) {
+                Write-Warning "  Could not identify the MSI product code for $($app.DisplayName)."
+                $desktopFailed++
+                continue
+            }
+            $process = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", $guid, "/qn", "/norestart") -Wait -PassThru -ErrorAction Stop
         } elseif ($app.QuietUninstallString) {
-            Start-Process cmd -ArgumentList "/c $($app.QuietUninstallString)" -Wait
+            $command = $app.QuietUninstallString
+            $process = Start-Process -FilePath $env:ComSpec -ArgumentList @("/d", "/s", "/c", $command) -Wait -PassThru -ErrorAction Stop
         } else {
             Write-Warning "  No silent uninstaller found - remove manually: $($app.DisplayName)"
+            $desktopFailed++
+            continue
         }
-    } catch { Write-Warning "  Failed: $($_.Exception.Message)" }
+
+        if ($process.ExitCode -in @(0, 3010, 1641)) {
+            Write-Host "  Uninstaller completed (exit code $($process.ExitCode))." -ForegroundColor Green
+            $desktopRemoved++
+        } elseif ($process.ExitCode -in @(1605, 1614)) {
+            Write-Host "  Already removed: $($app.DisplayName)" -ForegroundColor DarkYellow
+        } else {
+            Write-Warning "  Uninstall failed: $($app.DisplayName) (exit code $($process.ExitCode))"
+            $desktopFailed++
+        }
+    } catch {
+        Write-Warning "  Failed to remove $($app.DisplayName): $($_.Exception.Message)"
+        $desktopFailed++
+    }
 }
+
+$appxRemoved = 0
+$appxFailed = 0
 foreach ($pattern in $RemoveAppx) {
-    Get-AppxPackage -AllUsers -Name $pattern -ErrorAction SilentlyContinue | ForEach-Object {
-        Write-Host "Removing Store app: $($_.Name)"
-        Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue
+    $packages = @(Get-AppxPackage -AllUsers -Name $pattern -ErrorAction SilentlyContinue)
+    foreach ($package in $packages) {
+        Write-Host "Removing Store app: $($package.Name)"
+        try {
+            Remove-AppxPackage -Package $package.PackageFullName -AllUsers -ErrorAction Stop
+            $appxRemoved++
+        } catch {
+            Write-Warning "  Store app removal failed for $($package.Name): $($_.Exception.Message)"
+            $appxFailed++
+        }
     }
 }
 $left = @(Get-BloatMatches)
-if ($left.Count) { Write-Warning "Still installed (remove manually): $($left.DisplayName -join ', ')" }
+Write-Host "Desktop apps removed: $desktopRemoved; desktop removal issues: $desktopFailed; Store apps removed: $appxRemoved; Store app issues: $appxFailed"
+if ($left.Count) { Write-Warning "Still installed (remove manually or investigate): $($left.DisplayName -join ', ')" }
 
 # ---------- 2. Local tweaks migrated from preconfigscript.json + Start/Bing defaults ----------
 Step "Local system, Explorer, and Start tweaks"
@@ -180,9 +284,9 @@ if ($EnableTaskbarEndTask) {
 }
 
 try {
-    Set-Reg "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Start"     "HideRecommendedSection" 1
-    Set-Reg "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Education" "IsEducationEnvironment"  1
-    Set-Reg "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer"              "HideRecommendedSection" 1
+    # Hide Start recommendations without declaring this ordinary PC an Education environment.
+    Set-Reg "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Start" "HideRecommendedSection" 1
+    Set-Reg "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer" "HideRecommendedSection" 1
     if ($DisableStoreSearch) {
         # HKCU = the account running this script. Run it from the account that will be used on the PC.
         Set-Reg "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" "BingSearchEnabled" 0
@@ -199,29 +303,32 @@ if ($restartExplorer) {
 Step "Automatic time and time zone"
 try {
     $consent = "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location"
-    # Location access ON (needed for the automatic time zone), system-wide and for this user
+    # Location access is required for automatic time-zone detection.
     Set-Reg "HKLM:\$consent" "Value" "Allow" "String"
     Set-Reg "HKCU:\$consent" "Value" "Allow" "String"
-    Set-Service lfsvc -StartupType Manual -ErrorAction SilentlyContinue
-    Start-Service lfsvc -ErrorAction SilentlyContinue
 
-    # "Set time zone automatically" ON
-    Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Services\tzautoupdate" "Start" 3     # 3 = on demand = automatic time zone ON
+    Set-Service -Name lfsvc -StartupType Manual -ErrorAction Stop
+    if ((Get-Service -Name lfsvc -ErrorAction Stop).Status -ne 'Running') {
+        Start-Service -Name lfsvc -ErrorAction Stop
+    }
 
-    # "Set time automatically" - switched off and back on, the same as toggling it in Settings
-    Set-Service w32time -StartupType Automatic -ErrorAction SilentlyContinue
-    $w32 = "HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters"
-    Set-Reg $w32 "Type" "NoSync" "String"
-    Restart-Service w32time -ErrorAction SilentlyContinue
-    Set-Reg $w32 "Type" "NTP" "String"
-    Restart-Service w32time -ErrorAction SilentlyContinue
+    # Start=3 means the automatic time-zone service is demand-start.
+    Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Services\tzautoupdate" "Start" 3
+    $tzService = Get-Service -Name tzautoupdate -ErrorAction SilentlyContinue
+    if ($tzService -and $tzService.Status -ne 'Running') {
+        Start-Service -Name tzautoupdate -ErrorAction Stop
+    }
 
-    # Restart the automatic time zone service, give it a moment, then force a sync
-    Stop-Service tzautoupdate -Force -ErrorAction SilentlyContinue
-    Start-Service tzautoupdate -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 8
-    w32tm /resync /force | Out-Null
-} catch { Write-Warning "Automatic time/time zone failed: $($_.Exception.Message)" }
+    # Keep Windows Time's existing sync source (important on domain-joined PCs).
+    Set-Service -Name w32time -StartupType Automatic -ErrorAction Stop
+    if ((Get-Service -Name w32time -ErrorAction Stop).Status -ne 'Running') {
+        Start-Service -Name w32time -ErrorAction Stop
+    }
+
+    if (-not (Invoke-NativeCommand -FilePath "w32tm.exe" -ArgumentList @("/resync", "/force") -Description "Request Windows time synchronization")) {
+        Write-Warning "Automatic time is enabled, but Windows did not confirm an immediate synchronization. Check network access and the configured time source."
+    }
+} catch { Write-Warning "Automatic time/time zone setup failed: $($_.Exception.Message)" }
 
 # ---------- 4. Edge: Google default search (not locked) ----------
 if ($EdgeGoogleDefault) {
@@ -252,15 +359,20 @@ if ($BookmarkBar) {
 
 # ---------- 4b. Power: plugged-in sleep and lid close (battery unchanged) ----------
 Step "Power: no sleep, and closing the lid does nothing, while plugged in"
-powercfg /change standby-timeout-ac 0
-# Lid close action while plugged in: 0 = do nothing (battery setting is left alone)
-powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
-powercfg /setactive SCHEME_CURRENT
+Invoke-NativeCommand -FilePath "powercfg.exe" -ArgumentList @("/change", "standby-timeout-ac", "0") -Description "Disable AC sleep timeout" | Out-Null
+# Lid close action while plugged in: 0 = do nothing (battery setting is left alone).
+Invoke-NativeCommand -FilePath "powercfg.exe" -ArgumentList @("/setacvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", "0") -Description "Set AC lid-close action" | Out-Null
+Invoke-NativeCommand -FilePath "powercfg.exe" -ArgumentList @("/setactive", "SCHEME_CURRENT") -Description "Apply active power plan" | Out-Null
 
 # ---------- 4b1. Hibernation and Fast Startup off ----------
 Step "Hibernation and Fast Startup off"
-powercfg /hibernate off
-Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power" "HiberbootEnabled" 0
+if (Invoke-NativeCommand -FilePath "powercfg.exe" -ArgumentList @("/hibernate", "off") -Description "Disable hibernation") {
+    try {
+        Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power" "HiberbootEnabled" 0
+    } catch {
+        Write-Warning "Could not disable Fast Startup registry setting: $($_.Exception.Message)"
+    }
+}
 
 # ---------- 4b2. IPv6 off ----------
 if ($DisableIPv6) {
@@ -335,4 +447,16 @@ Write-Host "Time zone: $((Get-TimeZone).Id)   Time now: $(Get-Date -Format 'h:mm
 Write-Host "`nPC name: $env:COMPUTERNAME" -ForegroundColor Yellow
 
 $r = Read-Host "Restart now? (y/N)"
-if ($r -eq "y") { Restart-Computer -Force }
+if ($r -match '^[Yy]$') {
+    if ($TranscriptStarted) {
+        try { Stop-Transcript | Out-Null } catch { }
+    }
+    Restart-Computer -Force
+} else {
+    if ($TranscriptStarted) {
+        try {
+            Stop-Transcript | Out-Null
+            Write-Host "Setup log saved to: $LogFile" -ForegroundColor Green
+        } catch { }
+    }
+}
