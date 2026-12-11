@@ -196,9 +196,17 @@ if ($BookmarkBar) {
     } catch { Write-Warning "Bookmarks bar failed: $($_.Exception.Message)" }
 }
 
-# ---------- 4b. Sleep: never while plugged in (battery unchanged) ----------
-Step "Sleep: never while plugged in"
+# ---------- 4b. Power: plugged-in sleep and lid close (battery unchanged) ----------
+Step "Power: no sleep, and closing the lid does nothing, while plugged in"
 powercfg /change standby-timeout-ac 0
+# Lid close action while plugged in: 0 = do nothing (battery setting is left alone)
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+powercfg /setactive SCHEME_CURRENT
+
+# ---------- 4b1. Hibernation and Fast Startup off ----------
+Step "Hibernation and Fast Startup off"
+powercfg /hibernate off
+Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power" "HiberbootEnabled" 0
 
 # ---------- 4b2. IPv6 off ----------
 if ($DisableIPv6) {
