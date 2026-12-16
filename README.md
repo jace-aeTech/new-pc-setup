@@ -6,13 +6,13 @@ Automated setup for new Windows PCs. The script applies selected Windows tweaks,
 
 The current configuration can:
 
-- Apply the selected Chris Titus WinUtil tweaks from `preconfigscript.json`.
+- Apply the selected Chris Titus WinUtil tweaks from `preconfigscript.json` (the complex or update-sensitive ones, including File Explorer automatic folder discovery, Telemetry, Widgets, Windows AI and Edge debloat).
 - Remove the configured Dell, Lenovo, and McAfee applications (where a supported silent uninstaller is available).
 - Remove matching Microsoft Store app packages.
 - Disable selected startup entries.
 - Disable Activity History and Windows Consumer Features.
-- Adjust selected File Explorer and Start menu settings, including hiding the Start menu Recommended section.
-- Set automatic time and time-zone options, and request a time synchronization.
+- Adjust selected Start menu and search settings, including hiding the Start menu Recommended section and turning off Bing/Cortana results in Windows search.
+- Turn on automatic time and time zone (including switching "Set time automatically" off and on, as in Settings, unless the PC uses a domain time source) and request a time synchronization.
 - Set Google as Edge's recommended default search provider.
 - Enable the bookmarks/favorites bar in Chrome and Edge.
 - Adjust plugged-in sleep/lid behavior and disable hibernation/Fast Startup.
@@ -84,4 +84,6 @@ When files change on GitHub, download a fresh ZIP and copy the updated files ove
 - Run the script before anyone opens or configures Edge and Chrome for the first time. Browser defaults may not override choices already made in an existing profile.
 - The script applies a mixture of machine-wide and current-user settings. Run it from the Windows account that will use the PC for settings stored under `HKCU`.
 - Some changes require Explorer to restart or Windows to reboot before they are fully reflected.
+- At the end the script prints a summary listing every warning from the run (including WinUtil's) and the log file location.
+- If the Start menu's Recommended section is still visible on Windows 11 Pro, set `$StartRecommendedUseEducationFlag = $true` near the top of `new-pc-setup.ps1`. That also sets the Education flag, which can change other Windows behavior, so it is off by default.
 - Do not add passwords, customer information, or NinjaOne links to this repository. It is public.

@@ -1,5 +1,6 @@
 [
     "WPFTweaksWPBT",
+    "WPFTweaksDisableExplorerAutoDiscovery",
     "WPFTweaksTelemetry",
     "WPFTweaksDeliveryOptimization",
     "WPFTweaksDeleteTempFiles",

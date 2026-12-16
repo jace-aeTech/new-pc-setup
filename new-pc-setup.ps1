@@ -12,9 +12,12 @@ $LockBookmarkBar   = $false  # $true = bar is forced on and users can't hide it;
 # Local tweak toggles (migrated from preconfigscript.json)
 $DisableActivityHistory        = $true
 $DisableConsumerFeatures       = $true
-$DisableExplorerAutoDiscovery  = $true
 $EnableTaskbarEndTask          = $true
-$DisableStoreSearch            = $true
+$DisableWindowsWebSearch       = $true   # Bing / Cortana results in Windows search
+
+# Start menu: hide the "Recommended" section. Some Windows 11 Pro builds only honor this together with
+# the Education flag (the same one WinUtil's toggle sets). Leave $false unless Recommended is still showing.
+$StartRecommendedUseEducationFlag = $false
 
 # Logs are written under ProgramData so they remain available after the setup session.
 $LogDirectory = Join-Path $env:ProgramData "aeTech\NewPCSetup\Logs"
@@ -96,6 +99,14 @@ try {
     Write-Host "Log file: $LogFile" -ForegroundColor DarkGray
 } catch {
     Write-Warning "Could not start the setup log: $($_.Exception.Message)"
+}
+
+# Collect every warning (ours and WinUtil's) so a summary can be shown at the end.
+$script:SetupWarnings = New-Object System.Collections.Generic.List[string]
+function Write-Warning {
+    param([Parameter(Position = 0)][string]$Message)
+    $script:SetupWarnings.Add($Message)
+    Microsoft.PowerShell.Utility\Write-Warning $Message
 }
 
 function Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
@@ -262,18 +273,7 @@ if ($DisableConsumerFeatures) {
     } catch { Write-Warning "Consumer Features tweak failed: $($_.Exception.Message)" }
 }
 
-if ($DisableExplorerAutoDiscovery) {
-    try {
-        $shellRoot = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell"
-        foreach ($sub in @("Bags", "BagMRU")) {
-            $bagPath = Join-Path $shellRoot $sub
-            if (Test-Path $bagPath) { Remove-Item -Path $bagPath -Recurse -Force -ErrorAction SilentlyContinue }
-        }
-        Set-Reg $shellRoot "NoAutoUpdate" 1
-        $restartExplorer = $true
-        Write-Host "Disabled File Explorer automatic folder discovery"
-    } catch { Write-Warning "Explorer AutoDiscovery tweak failed: $($_.Exception.Message)" }
-}
+# (File Explorer automatic folder discovery is handled by WinUtil: WPFTweaksDisableExplorerAutoDiscovery in preconfigscript.json)
 
 if ($EnableTaskbarEndTask) {
     try {
@@ -284,10 +284,13 @@ if ($EnableTaskbarEndTask) {
 }
 
 try {
-    # Hide Start recommendations without declaring this ordinary PC an Education environment.
+    # Hide Start recommendations (the Education flag is optional, see $StartRecommendedUseEducationFlag).
     Set-Reg "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Start" "HideRecommendedSection" 1
     Set-Reg "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer" "HideRecommendedSection" 1
-    if ($DisableStoreSearch) {
+    if ($StartRecommendedUseEducationFlag) {
+        Set-Reg "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Education" "IsEducationEnvironment" 1
+    }
+    if ($DisableWindowsWebSearch) {
         # HKCU = the account running this script. Run it from the account that will be used on the PC.
         Set-Reg "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" "BingSearchEnabled" 0
         Set-Reg "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search" "CortanaConsent"    0
@@ -314,16 +317,30 @@ try {
 
     # Start=3 means the automatic time-zone service is demand-start.
     Set-Reg "HKLM:\SYSTEM\CurrentControlSet\Services\tzautoupdate" "Start" 3
-    $tzService = Get-Service -Name tzautoupdate -ErrorAction SilentlyContinue
-    if ($tzService -and $tzService.Status -ne 'Running') {
-        Start-Service -Name tzautoupdate -ErrorAction Stop
-    }
 
-    # Keep Windows Time's existing sync source (important on domain-joined PCs).
+    # Make sure Windows Time is running.
     Set-Service -Name w32time -StartupType Automatic -ErrorAction Stop
     if ((Get-Service -Name w32time -ErrorAction Stop).Status -ne 'Running') {
         Start-Service -Name w32time -ErrorAction Stop
     }
+
+    # "Set time automatically": switch it off and back on, the same as toggling it in Settings.
+    # Skipped when the PC uses a domain time source (NT5DS), which must be left alone.
+    $w32 = "HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters"
+    $syncType = (Get-ItemProperty -Path $w32 -Name Type -ErrorAction SilentlyContinue).Type
+    if ($syncType -in @("NTP", "NoSync", $null)) {
+        Set-Reg $w32 "Type" "NoSync" "String"
+        Restart-Service -Name w32time -ErrorAction Stop
+        Set-Reg $w32 "Type" "NTP" "String"
+        Restart-Service -Name w32time -ErrorAction Stop
+    } else {
+        Write-Host "Windows Time source is '$syncType' (likely domain-joined); leaving it unchanged."
+    }
+
+    # Restart the automatic time-zone service and give it a moment before syncing.
+    Stop-Service -Name tzautoupdate -Force -ErrorAction SilentlyContinue
+    Start-Service -Name tzautoupdate -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 8
 
     if (-not (Invoke-NativeCommand -FilePath "w32tm.exe" -ArgumentList @("/resync", "/force") -Description "Request Windows time synchronization")) {
         Write-Warning "Automatic time is enabled, but Windows did not confirm an immediate synchronization. Check network access and the configured time source."
@@ -445,6 +462,18 @@ Step "Review"
 Write-Host "Time zone: $((Get-TimeZone).Id)   Time now: $(Get-Date -Format 'h:mm tt')  - confirm both look right" -ForegroundColor Yellow
 
 Write-Host "`nPC name: $env:COMPUTERNAME" -ForegroundColor Yellow
+
+# ---------- Summary ----------
+Step "Summary"
+if ($script:SetupWarnings.Count -eq 0) {
+    Write-Host "Setup finished with no warnings." -ForegroundColor Green
+} else {
+    Write-Host "Setup finished with $($script:SetupWarnings.Count) warning(s) to review:" -ForegroundColor Yellow
+    foreach ($w in $script:SetupWarnings) { Write-Host "  - $w" -ForegroundColor Yellow }
+}
+Write-Host "A restart is recommended (IPv6, Fast Startup, power, policy and Explorer changes finish after a reboot)."
+if ($TranscriptStarted) { Write-Host "Log file: $LogFile" -ForegroundColor DarkGray }
+
 
 $r = Read-Host "Restart now? (y/N)"
 if ($r -match '^[Yy]$') {
