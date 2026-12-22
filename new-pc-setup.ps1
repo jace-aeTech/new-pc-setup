@@ -1,9 +1,9 @@
 # new-pc-setup.ps1 - New PC Setup wrapper around Chris Titus WinUtil
 # Run on a new PC (PowerShell):
-#   irm https://jace-aetech.github.io/newpc-setup/new-pc-setup.ps1 | iex
+#   irm https://jace-aetech.github.io/new-pc-setup/new-pc-setup.ps1 | iex
 
 # ---------- Settings ----------
-$Repo              = "https://jace-aetech.github.io/newpc-setup"
+$Repo              = "https://jace-aeTech.github.io/new-pc-setup"
 $EdgeGoogleDefault = $true   # Edge: Google as the default search engine (users can still change it)
 $DisableIPv6       = $true   # turn IPv6 off on all network adapters
 $BookmarkBar       = $true   # Chrome + Edge: show the bookmarks/favorites bar

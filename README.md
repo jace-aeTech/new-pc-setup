@@ -40,7 +40,7 @@ For more repeatable deployments, place a reviewed/tested `winutil.ps1` beside `n
 Open PowerShell on the new PC and run:
 
 ```powershell
-irm https://jace-aetech.github.io/newpc-setup/new-pc-setup.ps1 | iex
+irm https://jace-aeTech.github.io/new-pc-setup/new-pc-setup.ps1 | iex
 ```
 
 You do not need to open PowerShell as administrator. The script requests administrator rights itself. If the UAC prompt is declined, setup exits without applying changes.
