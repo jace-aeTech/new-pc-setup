@@ -36,6 +36,7 @@ $RemoveAppx = @("*DellOptimizer*", "*SupportAssist*", "*LenovoNow*", "*SmartConn
 $StartupToDisable = [ordered]@{
     "Microsoft Edge"                     = @("MicrosoftEdgeAutoLaunch*", "*msedge.exe*")
     "Mixed Reality Link"                 = @("*MixedReality*", "*Mixed Reality*")
+    "Phone Link"                         = @("*YourPhone*", "*Phone Link*")
     "Realtek HD Audio Universal Service" = @("*RtkAudUService*", "*Realtek*Universal*")
     "Waves MaxAudio Service Application" = @("*WavesSvc*", "*Waves*MaxAudio*")
 }
