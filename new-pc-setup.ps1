@@ -446,7 +446,10 @@ try {
             foreach ($app in $StartupToDisable.Keys) {
                 if ($StartupToDisable[$app] | Where-Object { $pkg.PSChildName -like $_ }) {
                     foreach ($task in Get-ChildItem $pkg.PSPath -ErrorAction SilentlyContinue) {
-                        Set-ItemProperty -Path $task.PSPath -Name "State" -Value 1 -ErrorAction SilentlyContinue   # 1 = disabled by user
+                        # Only change subkeys that already hold a startup State; skip data subkeys.
+                        $state = (Get-ItemProperty -LiteralPath $task.PSPath -Name "State" -ErrorAction SilentlyContinue).State
+                        if ($null -eq $state) { continue }
+                        Set-ItemProperty -LiteralPath $task.PSPath -Name "State" -Value 1 -ErrorAction SilentlyContinue   # 1 = disabled by user
                         $found[$app] = $true
                         Write-Host "Turned off startup: $app  ($($pkg.PSChildName))"
                     }
