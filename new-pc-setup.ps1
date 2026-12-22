@@ -26,9 +26,10 @@ $LogDirectory = Join-Path $env:ProgramData "aeTech\NewPCSetup\Logs"
 $RemoveApps = @(
     "Dell Optimizer*", "*SupportAssist*",                                  # Dell
     "Lenovo Now*", "Lenovo Vantage Now*", "Lenovo AI Now*", "Lenovo Arena*",  # Lenovo
+    "Smart Connect", "Smart Note",                                         # Motorola / Lenovo
     "*McAfee*"                                                             # McAfee (all editions, WebAdvisor, etc.)
 )
-$RemoveAppx = @("*DellOptimizer*", "*SupportAssist*", "*LenovoNow*", "*McAfee*")   # Store-style (UWP) versions
+$RemoveAppx = @("*DellOptimizer*", "*SupportAssist*", "*LenovoNow*", "*SmartConnect*", "*ReadyForAssistant*", "*SmartNote*", "*McAfee*")   # Store-style (UWP) versions
 
 # Startup apps to turn off. Each entry is matched against the startup entry's name and its command.
 # (Same effect as switching it off in Task Manager > Startup apps.) Add more as needed.

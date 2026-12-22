@@ -7,7 +7,7 @@ Automated setup for new Windows PCs. The script applies selected Windows tweaks,
 The current configuration can:
 
 - Apply the selected Chris Titus WinUtil tweaks from `preconfigscript.json` (the complex or update-sensitive ones, including File Explorer automatic folder discovery, Telemetry, Widgets, Windows AI and Edge debloat).
-- Remove the configured Dell, Lenovo, and McAfee applications (where a supported silent uninstaller is available).
+- Remove the configured Dell, Lenovo, Motorola (Smart Connect), and McAfee applications, including Lenovo Smart Note (where a supported silent uninstaller is available).
 - Remove matching Microsoft Store app packages.
 - Disable selected startup entries.
 - Disable Activity History and Windows Consumer Features.
