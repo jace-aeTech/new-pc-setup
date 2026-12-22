@@ -198,6 +198,55 @@ function Get-BloatMatches {
     }
 }
 
+# Silent switches for listed apps whose uninstaller does not register a usable QuietUninstallString.
+# A rule applies only when the app name and the uninstaller file name both match, and no quiet switch is present.
+$SilentUninstallFallbacks = @(
+    @{ App = "Dell Optimizer*"; Exe = "*DellOptimizer*.exe";    Arg = "-silent" }           # InstallShield Suite: -remove -runfromtemp -silent
+    @{ App = "*SupportAssist*"; Exe = "*uninstall*.exe";        Arg = "/S" }                # Older builds: uninstaller.exe /arp /S
+    @{ App = "Lenovo AI Now*";  Exe = "*AINow*Uninstall*.exe";  Arg = "SlientUninstall" }   # Lenovo misspelled its silent switch
+    @{ App = "Smart Connect*";  Exe = "uninstall.exe";           Arg = "/S" }                # Motorola Ready For Assistant (NSIS)
+)
+
+function Get-UninstallCommandParts {
+    param([Parameter(Mandatory)][string]$Command)
+    $cmd = $Command.Trim()
+    if ($cmd -match '^"([^"]+)"\s*(.*)$') {
+        return @{ Exe = [Environment]::ExpandEnvironmentVariables($Matches[1]); Args = $Matches[2].Trim() }
+    }
+    if ($cmd -match '(?i)^(.+?\.exe)\s*(.*)$') {
+        return @{ Exe = [Environment]::ExpandEnvironmentVariables($Matches[1].Trim()); Args = $Matches[2].Trim() }
+    }
+    return @{ Exe = [Environment]::ExpandEnvironmentVariables($cmd); Args = "" }
+}
+
+function Test-HasQuietSwitch {
+    param([string]$Arguments)
+    return [bool]($Arguments -match '(?i)(^|\s)(/s|/qn|/qb|/quiet|/silent|/verysilent|-s|-silent|-quiet|--silent|slientuninstall)(\s|$)')
+}
+
+# Detect the uninstaller framework from its file name and embedded text (read-only).
+function Get-UninstallerType {
+    param([Parameter(Mandatory)][string]$ExePath)
+    if (($ExePath -split '[\\/]')[-1] -match '(?i)^unins\d+\.exe$') { return "Inno" }
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return $null }
+    try {
+        $stream = [IO.File]::OpenRead($ExePath)
+        try {
+            $count = [int][Math]::Min($stream.Length, [int64]4MB)
+            $count -= $count % 2
+            $buffer = [byte[]]::new($count)
+            [void]$stream.Read($buffer, 0, $count)
+        } finally { $stream.Dispose() }
+        $ascii = [Text.Encoding]::ASCII.GetString($buffer)
+        $utf16 = [Text.Encoding]::Unicode.GetString($buffer)
+        foreach ($text in @($ascii, $utf16)) {
+            if ($text -match 'Inno Setup') { return "Inno" }
+            if ($text -match 'Nullsoft') { return "NSIS" }
+        }
+    } catch { }
+    return $null
+}
+
 $desktopRemoved = 0
 $desktopFailed = 0
 foreach ($app in @(Get-BloatMatches)) {
@@ -211,13 +260,33 @@ foreach ($app in @(Get-BloatMatches)) {
                 continue
             }
             $process = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", $guid, "/qn", "/norestart") -Wait -PassThru -ErrorAction Stop
-        } elseif ($app.QuietUninstallString) {
-            $command = $app.QuietUninstallString
-            $process = Start-Process -FilePath $env:ComSpec -ArgumentList @("/d", "/s", "/c", $command) -Wait -PassThru -ErrorAction Stop
         } else {
-            Write-Warning "  No silent uninstaller found - remove manually: $($app.DisplayName)"
-            $desktopFailed++
-            continue
+            # Use the vendor's quiet command when present; otherwise add a known or detected silent switch.
+            $command = if ($app.QuietUninstallString) { $app.QuietUninstallString } else { $app.UninstallString }
+            if (-not $command) {
+                Write-Warning "  No uninstall command found - remove manually: $($app.DisplayName)"
+                $desktopFailed++
+                continue
+            }
+            $parts = Get-UninstallCommandParts $command
+            if (-not (Test-HasQuietSwitch $parts.Args)) {
+                $rule = $SilentUninstallFallbacks | Where-Object { $app.DisplayName -like $_.App -and ($parts.Exe -split '[\\/]')[-1] -like $_.Exe } | Select-Object -First 1
+                $extra = if ($rule) { $rule.Arg } else {
+                    switch (Get-UninstallerType $parts.Exe) {
+                        "Inno" { "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" }
+                        "NSIS" { "/S" }
+                    }
+                }
+                if ($extra) {
+                    $command = ('"{0}" {1} {2}' -f $parts.Exe, $parts.Args, $extra).Replace("  ", " ").Trim()
+                    Write-Host "  Using silent switch: $extra"
+                } elseif (-not $app.QuietUninstallString) {
+                    Write-Warning "  No safe silent uninstall switch found - remove manually: $($app.DisplayName)"
+                    $desktopFailed++
+                    continue
+                }
+            }
+            $process = Start-Process -FilePath $env:ComSpec -ArgumentList @("/d", "/s", "/c", $command) -Wait -PassThru -ErrorAction Stop
         }
 
         if ($process.ExitCode -in @(0, 3010, 1641)) {
