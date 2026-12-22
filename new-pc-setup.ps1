@@ -463,6 +463,20 @@ Write-Host "Time zone: $((Get-TimeZone).Id)   Time now: $(Get-Date -Format 'h:mm
 
 Write-Host "`nPC name: $env:COMPUTERNAME" -ForegroundColor Yellow
 
+# ---------- Optional: BulkCrapUninstaller (before the restart prompt) ----------
+$bcuAnswer = Read-Host "Install BulkCrapUninstaller (bulk app uninstaller)? (y/N)"
+if ($bcuAnswer -match '^[Yy]') {
+    Step "Install BulkCrapUninstaller"
+    $bcuInstalled = Get-ItemProperty $uninstallKeys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*Bulk Crap Uninstaller*" }
+    if ($bcuInstalled) {
+        Write-Host "BulkCrapUninstaller is already installed." -ForegroundColor Green
+    } elseif (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+        Write-Warning "BulkCrapUninstaller was not installed because winget is not available. Install it manually from https://bcuninstaller.com/"
+    } elseif (-not (Invoke-NativeCommand -FilePath "winget.exe" -ArgumentList @("install", "--id", "Klocman.BulkCrapUninstaller", "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements") -Description "Install BulkCrapUninstaller")) {
+        Write-Host "BulkCrapUninstaller was not installed. Install it manually from https://bcuninstaller.com/." -ForegroundColor Yellow
+    }
+}
+
 # ---------- Summary ----------
 Step "Summary"
 if ($script:SetupWarnings.Count -eq 0) {
@@ -473,7 +487,6 @@ if ($script:SetupWarnings.Count -eq 0) {
 }
 Write-Host "A restart is recommended (IPv6, Fast Startup, power, policy and Explorer changes finish after a reboot)."
 if ($TranscriptStarted) { Write-Host "Log file: $LogFile" -ForegroundColor DarkGray }
-
 
 $r = Read-Host "Restart now? (y/N)"
 if ($r -match '^[Yy]$') {

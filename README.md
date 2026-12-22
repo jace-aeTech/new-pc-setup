@@ -17,6 +17,7 @@ The current configuration can:
 - Enable the bookmarks/favorites bar in Chrome and Edge.
 - Adjust plugged-in sleep/lid behavior and disable hibernation/Fast Startup.
 - Enable Microsoft Update for other Microsoft products.
+- At the end, before the restart prompt, ask whether to install BulkCrapUninstaller and install it silently with `winget` if you answer yes.
 
 Some settings are controlled by variables near the top of `new-pc-setup.ps1`. Review those values before deploying to a batch of PCs. In particular, review the IPv6 setting and power defaults for the environment in which the PC will be used.
 
@@ -84,6 +85,6 @@ When files change on GitHub, download a fresh ZIP and copy the updated files ove
 - Run the script before anyone opens or configures Edge and Chrome for the first time. Browser defaults may not override choices already made in an existing profile.
 - The script applies a mixture of machine-wide and current-user settings. Run it from the Windows account that will use the PC for settings stored under `HKCU`.
 - Some changes require Explorer to restart or Windows to reboot before they are fully reflected.
-- At the end the script prints a summary listing every warning from the run (including WinUtil's) and the log file location.
+- At the end, before the restart prompt, the script asks whether to install BulkCrapUninstaller. It then prints a summary listing every warning from the run (including WinUtil's) and the log file location, and last asks whether to restart.
 - If the Start menu's Recommended section is still visible on Windows 11 Pro, set `$StartRecommendedUseEducationFlag = $true` near the top of `new-pc-setup.ps1`. That also sets the Education flag, which can change other Windows behavior, so it is off by default.
 - Do not add passwords, customer information, or NinjaOne links to this repository. It is public.
